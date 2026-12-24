@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 
@@ -263,34 +263,41 @@ class Function:
             blocks.append(tuple(sorted(around)))
         return starts, blocks
 
-    def reaching(self, name: str, line: int) -> tuple[list[Assigned], bool]:
+    def reaching(
+        self, name: str, line: int, spend: Callable[[int], None]
+    ) -> tuple[list[Assigned], bool]:
         """What *name* can hold at *line*, last assignment first, and whether it always holds one.
 
         An assignment ends the ones before it in its own arm, and those before
-        the branch once every arm that goes on has one.
+        the branch once every arm that goes on has one. *spend* is told of the arms gone through.
         """
         here, out = self.block(line), list[Assigned]()
+        inside = dict(here)
         read = Member(This(), name[1:]) if name.startswith(".") else Name(name)
         settled: set[Block] = set()
         for a in reversed(self.assigned.get(name, ())):
             before = a.line < line or (a.line == line and read not in within(a.value))
             at = self.block(a.line)
-            if not before or not self._leads(at, here):
+            spend(10 + len(at))
+            if not before or not self._leads(at, inside):
                 continue
+            spend(len(at) * len(at) // 5)
             if any(at[:n] in settled for n in range(len(at) + 1)):
                 continue
             out.append(a)
             settled.add(at)
-            while at and at[-1] not in here and self._covered(at, settled):
+            while at and at[-1] not in here:
+                spend(len(at) + len(self.branches[at[-1][0]].arms))
+                if not self._covered(at, settled):
+                    break
                 at = at[:-1]
                 settled.add(at)
             if at == here[: len(at)]:
                 return out, True
         return out, False
 
-    def _leads(self, at: Block, here: Block) -> bool:
-        """Whether code in *at* can run before code in *here*, further down."""
-        inside = dict(here)
+    def _leads(self, at: Block, inside: dict[int, int]) -> bool:
+        """Whether code in *at* can run before code further down, in the arms *inside*."""
         return all(
             inside[b] == a if b in inside else not self.branches[b].arms[a].leaves for b, a in at
         )

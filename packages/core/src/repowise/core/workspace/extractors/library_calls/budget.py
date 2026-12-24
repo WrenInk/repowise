@@ -32,11 +32,14 @@ class Budget:
             raise OutOfStepsError(self._path)
 
     def reaching(self, fn: Function, name: str, line: int) -> tuple[list[Assigned], bool]:
-        """:meth:`.Function.reaching`, which looks through every value that *name* is given."""
-        given = fn.assigned.get(name, ())
-        if given:
-            blocks = {fn.block(a.line) for a in given}
-            depth = max(map(len, blocks))
-            arms = max(sum(len(fn.branches[b].arms) for b, _ in block) for block in blocks)
-            self.spend(len(given) * (1 + (depth * depth + arms) // 300) // 4)
-        return fn.reaching(name, line)
+        """:meth:`.Function.reaching`, a step for each hundred arms it goes through."""
+        gone_through = 0
+
+        def spend(arms: int) -> None:
+            nonlocal gone_through
+            gone_through += arms
+            if gone_through >= 100:
+                self.spend(gone_through // 100)
+                gone_through %= 100
+
+        return fn.reaching(name, line, spend)

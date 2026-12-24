@@ -1439,8 +1439,8 @@ async def test_looking_through_the_values_of_a_name_takes_steps(
     (tmp_path / "a.py").write_text(files["a.py"], encoding="utf-8")
     (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
     await index_repo_full(tmp_path)
-    # Without the 61 values that each call looks through, 1000 steps would do.
-    for steps, is_cut in ((1000, True), (500_000, False)):
+    # Without the 61 values that each call looks through, 400 steps would do.
+    for steps, is_cut in ((400, True), (500_000, False)):
         resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
         assert len(resolved) == 60
         assert {c.cut_short for c in resolved} == {is_cut}
