@@ -221,7 +221,7 @@ class Project:
         seen: set[Call] = set()
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
-            self.budget.spend(len(caller.calls) // 16 if caller is not None else 0)
+            self.budget.spend(1 + (len(caller.calls) // 16 if caller is not None else 0))
             for call in caller.calls if caller is not None and caller is not fn else ():
                 if call.name not in names or call in seen:
                     continue

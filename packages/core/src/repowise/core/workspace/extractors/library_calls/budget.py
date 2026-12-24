@@ -16,7 +16,7 @@ class OutOfStepsError(Exception):
 
 
 class Budget:
-    """The steps that each file has left. A step takes some microseconds."""
+    """The steps that each file has left. A step is a small piece of work, not a fixed time."""
 
     def __init__(self) -> None:
         self._left: dict[str, int] = defaultdict(lambda: MAX_FILE_STEPS)
@@ -35,6 +35,8 @@ class Budget:
         """:meth:`.Function.reaching`, which looks through every value that *name* is given."""
         given = fn.assigned.get(name, ())
         if given:
-            depth = max(len(fn.block(a.line)) for a in given)
-            self.spend(len(given) * (1 + depth * depth // 300) // 4)
+            blocks = {fn.block(a.line) for a in given}
+            depth = max(map(len, blocks))
+            arms = max(sum(len(fn.branches[b].arms) for b, _ in block) for block in blocks)
+            self.spend(len(given) * (1 + (depth * depth + arms) // 300) // 4)
         return fn.reaching(name, line)

@@ -281,7 +281,7 @@ class _Resolver:
             )
 
     def _cut_short(self) -> Iterator[ResolvedCall]:
-        """Every library call of the repo, unresolved."""
+        """Every library call that the index stores for the files read, unresolved."""
         for path, sites in self._project.stored.sites.items():
             for site in sites if path in self._project.sources else ():
                 sink, lines = (path, site.line), (site.line, site.line)
