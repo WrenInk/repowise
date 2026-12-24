@@ -1404,6 +1404,94 @@ def far(path):
     assert frozenset({"far.py"}) in kinds  # `near.py` alone would show `/apiteams/all`
 
 
+_MANY = "".join(f"    requests.get('https://a.example.com/{i}/' + str(q))\n" for i in range(12))
+
+#: Files where one runs out of steps while a client's callers, a constructor's request or a
+#: function that is given `requests.get` are read, with the step limits that do it.
+_LIMITED_ELSEWHERE = {
+    "client": (
+        range(2, 30, 3),
+        {
+            "c.py": """import httpx
+
+
+def client():
+    return httpx.Client(base_url="https://a.example.com/v1")
+""",
+            "u.py": "from c import client\n\n\ndef f(x):\n    client().get('/me')\n"
+            + "    print(x)\n" * 400,
+            "ok.py": "import requests\n\nrequests.get('https://a.example.com/ok')\n",
+        },
+    ),
+    "constructor": (
+        range(8, 50, 3),
+        {
+            "a.py": """import requests
+from z import rel
+
+
+class Job:
+    def __init__(self, p):
+        if p.startswith("/"):
+            requests.get("https://a.example.com/api" + p)
+        else:
+            rel(p)
+""",
+            "z.py": f"""import requests
+
+
+def rel(p):
+    requests.get("https://a.example.com/api/" + p)
+
+
+def more(q):
+{_MANY}""",
+            "go.py": "from a import Job\n\n\ndef go(n):\n    Job('users/all')\n",
+        },
+    ),
+    "held": (
+        range(50, 75),
+        {
+            "b.py": """def send(f, p):
+    if p.startswith("/"):
+        f("https://a.example.com/api" + p)
+    else:
+        f("https://a.example.com/api/" + p)
+
+
+def log(a, b, c, d):
+    return a
+""",
+            "o.py": "import requests\n\nrequests.get('https://a.example.com/ok')\n",
+            "a.py": "import requests\nfrom b import log, send\n\n\ndef go(x):\n"
+            + "    log(x, x, x, x)\n" * 12
+            + "    send(requests.get, 'users/all')\n",
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _LIMITED_ELSEWHERE)
+async def test_a_file_that_runs_out_of_steps_leaves_no_wrong_path_in_another(
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits, files = _LIMITED_ELSEWHERE[case]
+    for path, source in {**files, "requirements.txt": "requests\nhttpx\n"}.items():
+        (tmp_path / path).write_text(source, encoding="utf-8")
+    await index_repo_full(tmp_path)
+    whole = _ids(await _resolve_within(500_000, tmp_path, files, monkeypatch))
+    was_cut = False
+    for steps in limits:
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        assert _ids(resolved) <= whole
+        was_cut |= any(c.cut_short for c in resolved)
+    assert whole and was_cut
+
+
+def _ids(resolved: list[ResolvedCall]) -> set[str]:
+    return {c.contract.contract_id for c in resolved if c.contract is not None}
+
+
 async def test_looking_through_the_values_of_a_name_takes_steps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

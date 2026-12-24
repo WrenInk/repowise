@@ -237,12 +237,14 @@ class _Resolver:
         #: shown, nor of a function that leads to them: the library calls that one line reaches
         #: are read together, to settle verb and slashes.
         self._cut: dict[str, int] = {}
+        #: Functions that call a parameter, and may be given a library function by a cut file.
+        self._half_held: set[Function] = set()
 
     def resolve(self) -> Iterator[ResolvedCall]:
         """Every request once. One that can carry several verbs has an unknown one."""
         self._read_held_functions()
         requests = list(dict.fromkeys(self._requests()))
-        above = self._project.above(self._cut) if self._cut else set()
+        above = self._project.above(self._cut, self._half_held) if self._cut else set()
         whole = [f for f in requests if f[1][0] not in self._cut]
         found = _well_slashed([f for f in whole if self._project.symbol_id(f[2].fn) not in above])
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
@@ -321,7 +323,9 @@ class _Resolver:
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
                     if self._or_skip(partial(self._returns_a_client, fn), fn, fn.start, False):
-                        waiting += [caller.path for caller, _ in self._project.callers(fn)]
+                        callers = partial(list, self._project.callers(fn))
+                        found_in = self._or_skip(callers, fn, fn.start, [])
+                        waiting += [caller.path for caller, _ in found_in]
         return found
 
     def _returns_a_client(self, fn: Function) -> bool:
@@ -338,6 +342,14 @@ class _Resolver:
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
                     self._or_skip(partial(self._read_held_at, fn, call), fn, call.lines[0], None)
+            if module is not None and path in self._cut:
+                reached = {
+                    g
+                    for fn in (module.top, *module.functions)
+                    for call in fn.calls
+                    for g in self._project.callees(fn, call)
+                }
+                self._half_held |= {g for g in reached if _calls_a_parameter(g)}
 
     def _read_held_at(self, fn: Function, call: Call) -> None:
         self._read_held(fn, call)
@@ -611,6 +623,10 @@ class _Resolver:
         if isinstance(request.url[0], Hole) and request.url[0].host_only:
             meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
+
+
+def _calls_a_parameter(fn: Function) -> bool:
+    return any(isinstance(c.callee, Name) and c.callee.name in fn.params for c in fn.calls)
 
 
 def _verb_and_url(call: Call, name: str) -> tuple[Expr | None, Expr | None]:
