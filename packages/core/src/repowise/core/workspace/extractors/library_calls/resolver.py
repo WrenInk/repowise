@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 
 from ..base import ScanContext
@@ -35,7 +36,7 @@ from ..http.python_libraries import PYTHON_HTTP_LIBRARIES, PYTHON_VERB_MODULES
 from .budget import OutOfStepsError
 from .choices import go_together
 from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
-from .project import LibrarySite, Project, load_stored_calls
+from .project import Project, load_stored_calls
 from .templates import (
     UNSETTLED,
     Hole,
@@ -55,12 +56,14 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
 
 _log = logging.getLogger("repowise.workspace.library_calls")
+#: Files that are not read: their calls are not the repo's own, or not served.
+_UNREAD_ORIGINS = UNMAINTAINED_ORIGINS | {"test"}
 _T = TypeVar("_T")
 
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
 _VERB_FIRST = frozenset({"request", "stream", "build_request"})
-#: Extraction stat: the stored library references of the files that take too much work to read.
+#: Extraction stat: the library calls of a repo left out because one of its files takes too many steps.
 LIBRARY_CALLS_CUT_STAT = "library_calls_cut_short"
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
@@ -95,8 +98,8 @@ class ResolvedCall:
     *contract* sits where the path is written, and is None when no path is
     known. *caller_id* is the symbol around that place and *lines* the call
     there. *library_symbol* and *sink* (file, line) are the library call
-    itself, *hops* functions further down. *cut_short*: its file takes more
-    steps than :data:`.budget.MAX_FILE_STEPS`, so none of its library calls is resolved.
+    itself, *hops* functions further down. *cut_short*: a file of the
+    repo takes more steps than :data:`.budget.MAX_FILE_STEPS`, so none of the repo's is resolved.
     """
 
     contract: Contract | None
@@ -115,10 +118,15 @@ async def resolve_library_calls(
     """The HTTP calls that the stored graph of *index* and *sources* (path -> text) show.
 
     Empty for an index without complete library rows: the text readers stand alone there.
+    Generated, vendored and test files are not read, so none can use up the steps.
     """
+    from ...contracts import stored_origins
+
     stored = await load_stored_calls(index, _PACKAGES) if index is not None else None
     if index is None or stored is None:
         return []
+    origins = await stored_origins(sources, index)
+    sources = {p: text for p, text in sources.items() if origins.get(p) not in _UNREAD_ORIGINS}
     resolver = _Resolver(repo_alias, Project(sources, index, stored))
     return await asyncio.to_thread(lambda: list(resolver.resolve()))
 
@@ -233,20 +241,20 @@ class _Resolver:
         #: Calls of a library function that is held in a variable, with their URL and verbs.
         self._handled: dict[Call, tuple[Expr, tuple[Template, ...]]] = {}
         self._holders: set[str] = set()
-        #: The files that ran out of steps, with the line it happened at. Nothing of them is
-        #: shown, nor of a function that leads to them: the library calls that one line reaches
-        #: are read together, to settle verb and slashes.
-        self._cut: dict[str, int] = {}
-        #: Functions that call a parameter, and may be given a library function by a cut file.
-        self._half_held: set[Function] = set()
 
     def resolve(self) -> Iterator[ResolvedCall]:
-        """Every request once. One that can carry several verbs has an unknown one."""
-        self._read_held_functions()
-        requests = list(dict.fromkeys(self._requests()))
-        above = self._project.above(self._cut, self._half_held) if self._cut else set()
-        whole = [f for f in requests if f[1][0] not in self._cut]
-        found = _well_slashed([f for f in whole if self._project.symbol_id(f[2].fn) not in above])
+        """Every request once. One that can carry several verbs has an unknown one.
+
+        None at all when one file runs out of steps. What a line sends is settled from all that
+        it reaches, in any file, so a part of the repo could show a wrong path or verb.
+        """
+        try:
+            self._read_held_functions()
+            found = _well_slashed(list(dict.fromkeys(self._requests())))
+        except OutOfStepsError as cut:
+            _log.warning("No library call is resolved: those of %s take too many steps", cut)
+            yield from self._cut_short()
+            return
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
         for sink, _, request in found:
             if sink.verbs and _is_no_verb(request.verb):
@@ -271,25 +279,20 @@ class _Resolver:
                 caller_id=self._project.symbol_id(request.fn),
                 hops=request.hops,
             )
-        for path, line in self._cut.items():
-            # A cut file that only extends or calls another's client has no reference of its own.
-            sites = self._project.stored.sites.get(path) or [LibrarySite(line, "")]
-            for site in sites:
-                at = site.line, site.line
-                yield ResolvedCall(
-                    None, site.symbol, (path, site.line), path, at, None, 0, cut_short=True
-                )
+
+    def _cut_short(self) -> Iterator[ResolvedCall]:
+        """Every library call of the repo, unresolved."""
+        for path, sites in self._project.stored.sites.items():
+            for site in sites if path in self._project.sources else ():
+                sink, lines = (path, site.line), (site.line, site.line)
+                yield ResolvedCall(None, site.symbol, sink, path, lines, None, 0, cut_short=True)
 
     def _or_skip(self, read: Callable[[], _T], fn: Function, line: int, other: _T) -> _T:
         """What *read* gives, or *other* when it fails: one odd call costs no other call."""
         try:
             return read()
         except OutOfStepsError:
-            if fn.path not in self._cut:
-                _log.warning("The library calls of %s take too many steps to read", fn.path)
-                self._cut[fn.path] = line
-            self._values.forget()
-            return other
+            raise
         except Exception:
             _log.warning("Reading the library call at %s:%d failed", fn.path, line, exc_info=True)
             self._values.forget()
@@ -301,7 +304,7 @@ class _Resolver:
             self._budget.start(path)
             module = self._project.module(path)
             for fn in (module.top, *module.functions) if module is not None else ():
-                for call in fn.calls if path not in self._cut else ():
+                for call in fn.calls:
                     at = path, call.lines[0]
                     written = partial(list, self._written(fn, call))
                     for sink, request in self._or_skip(written, fn, call.lines[0], []):
@@ -323,9 +326,7 @@ class _Resolver:
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
                     if self._or_skip(partial(self._returns_a_client, fn), fn, fn.start, False):
-                        callers = partial(list, self._project.callers(fn))
-                        found_in = self._or_skip(callers, fn, fn.start, [])
-                        waiting += [caller.path for caller, _ in found_in]
+                        waiting += [caller.path for caller, _ in self._project.callers(fn)]
         return found
 
     def _returns_a_client(self, fn: Function) -> bool:
@@ -342,14 +343,6 @@ class _Resolver:
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
                     self._or_skip(partial(self._read_held_at, fn, call), fn, call.lines[0], None)
-            if module is not None and path in self._cut:
-                reached = {
-                    g
-                    for fn in (module.top, *module.functions)
-                    for call in fn.calls
-                    for g in self._project.callees(fn, call)
-                }
-                self._half_held |= {g for g in reached if _calls_a_parameter(g)}
 
     def _read_held_at(self, fn: Function, call: Call) -> None:
         self._read_held(fn, call)
@@ -623,10 +616,6 @@ class _Resolver:
         if isinstance(request.url[0], Hole) and request.url[0].host_only:
             meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
-
-
-def _calls_a_parameter(fn: Function) -> bool:
-    return any(isinstance(c.callee, Name) and c.callee.name in fn.params for c in fn.calls)
 
 
 def _verb_and_url(call: Call, name: str) -> tuple[Expr | None, Expr | None]:

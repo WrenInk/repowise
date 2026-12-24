@@ -1191,7 +1191,9 @@ async def test_a_held_function_keeps_its_own_library(resolved: list[ResolvedCall
     ]
 
 
-async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
+async def test_the_workspace_store_holds_the_resolved_calls(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (repo.parent / "other" / ".repowise").mkdir(parents=True)  # a workspace has two repos
     config = WorkspaceConfig(
         version=1, repos=[RepoEntry(path=name, alias=name) for name in ("repo", "other")]
@@ -1199,10 +1201,15 @@ async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
     index = await open_workspace_index(config, repo.parent)
     try:
         store = await run_contract_extraction(config, repo.parent, ["repo"], workspace_index=index)
+        monkeypatch.setattr(budget, "MAX_FILE_STEPS", 0)
+        cut = await run_contract_extraction(config, repo.parent, ["repo"], workspace_index=index)
     finally:
         await index.close()
     [call] = [c for c in store.contracts if c.contract_id == "http::GET::/api/v1/projects/all"]
     assert (call.file_path, call.origin, call.meta["hops"]) == ("app/uses_helper.py", "dataflow", 2)
+    assert "library_calls_cut_short" not in store.extraction_stats["repo"]
+    assert cut.extraction_stats["repo"]["library_calls_cut_short"] > 0
+    assert not [c for c in cut.contracts if c.origin == "dataflow" and "hops" in c.meta]
 
 
 def test_a_statement_too_deep_to_read_leaves_the_file_unread() -> None:
@@ -1327,7 +1334,7 @@ async def _resolve_within(
         await index.close()
 
 
-async def test_a_file_that_takes_too_many_steps_shows_no_part_of_what_it_sends(
+async def test_a_file_that_takes_too_many_steps_leaves_every_call_of_the_repo_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = {
@@ -1388,108 +1395,36 @@ def far(path):
     for path, source in {**files, "requirements.txt": "requests\n"}.items():
         (tmp_path / path).write_text(source, encoding="utf-8")
     await index_repo_full(tmp_path)
-    kinds = set()
     whole = {"http::GET::/y", "http::GET::/api/users/all", "http::*::/api/orders"}
     whole |= {"http::GET::/api/teams/all", *(f"http::GET::/{i}/teams/all/x" for i in range(9))}
-    for steps in (*range(10, 150, 3), 500_000):
+    seen = set()
+    for steps in (*range(0, 150, 3), 500_000):
         resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
         rows = {c.contract.contract_id for c in resolved if c.contract is not None}
-        cut = [c.library_symbol for c in resolved if c.cut_short and c.file_path == "big.py"]
-        assert rows <= whole
-        assert "http::GET::/y" in rows
-        assert ("http::*::/api/orders" in rows) is not bool(cut)
-        assert cut in ([], [f"requests.{verb}" for verb in ("get", "get", "post", "put")])
-        kinds.add(frozenset(c.file_path for c in resolved if c.cut_short))
-    assert rows == whole
-    assert frozenset({"far.py"}) in kinds  # `near.py` alone would show `/apiteams/all`
+        cut = [(c.file_path, c.library_symbol) for c in resolved if c.cut_short]
+        # `near.py` without `far.py` would show `/apiteams/all`.
+        assert (rows, len(cut)) in ((whole, 0), (set(), 16))
+        seen.add(bool(cut))
+    assert rows == whole and seen == {True, False}
 
 
-_MANY = "".join(f"    requests.get('https://a.example.com/{i}/' + str(q))\n" for i in range(12))
-
-#: Files where one runs out of steps while a client's callers, a constructor's request or a
-#: function that is given `requests.get` are read, with the step limits that do it.
-_LIMITED_ELSEWHERE = {
-    "client": (
-        range(2, 30, 3),
-        {
-            "c.py": """import httpx
-
-
-def client():
-    return httpx.Client(base_url="https://a.example.com/v1")
-""",
-            "u.py": "from c import client\n\n\ndef f(x):\n    client().get('/me')\n"
-            + "    print(x)\n" * 400,
-            "ok.py": "import requests\n\nrequests.get('https://a.example.com/ok')\n",
-        },
-    ),
-    "constructor": (
-        range(8, 50, 3),
-        {
-            "a.py": """import requests
-from z import rel
-
-
-class Job:
-    def __init__(self, p):
-        if p.startswith("/"):
-            requests.get("https://a.example.com/api" + p)
-        else:
-            rel(p)
-""",
-            "z.py": f"""import requests
-
-
-def rel(p):
-    requests.get("https://a.example.com/api/" + p)
-
-
-def more(q):
-{_MANY}""",
-            "go.py": "from a import Job\n\n\ndef go(n):\n    Job('users/all')\n",
-        },
-    ),
-    "held": (
-        range(50, 75),
-        {
-            "b.py": """def send(f, p):
-    if p.startswith("/"):
-        f("https://a.example.com/api" + p)
-    else:
-        f("https://a.example.com/api/" + p)
-
-
-def log(a, b, c, d):
-    return a
-""",
-            "o.py": "import requests\n\nrequests.get('https://a.example.com/ok')\n",
-            "a.py": "import requests\nfrom b import log, send\n\n\ndef go(x):\n"
-            + "    log(x, x, x, x)\n" * 12
-            + "    send(requests.get, 'users/all')\n",
-        },
-    ),
-}
-
-
-@pytest.mark.parametrize("case", _LIMITED_ELSEWHERE)
-async def test_a_file_that_runs_out_of_steps_leaves_no_wrong_path_in_another(
-    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_file_that_is_not_the_repo_s_own_uses_no_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    limits, files = _LIMITED_ELSEWHERE[case]
-    for path, source in {**files, "requirements.txt": "requests\nhttpx\n"}.items():
+    many = "import requests\n\n\ndef f(q):\n" + "".join(
+        f"    requests.get('https://a.example.com/{i}/' + str(q))\n" for i in range(50)
+    )
+    files = {
+        "a.py": "import requests\n\nrequests.get('https://a.example.com/a')\n",
+        "gen.py": "# This file is generated by a tool. Do not edit it.\n" + many,
+        "tests/test_a.py": many,
+    }
+    (tmp_path / "tests").mkdir()
+    for path, source in {**files, "requirements.txt": "requests\n"}.items():
         (tmp_path / path).write_text(source, encoding="utf-8")
     await index_repo_full(tmp_path)
-    whole = _ids(await _resolve_within(500_000, tmp_path, files, monkeypatch))
-    was_cut = False
-    for steps in limits:
-        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
-        assert _ids(resolved) <= whole
-        was_cut |= any(c.cut_short for c in resolved)
-    assert whole and was_cut
-
-
-def _ids(resolved: list[ResolvedCall]) -> set[str]:
-    return {c.contract.contract_id for c in resolved if c.contract is not None}
+    resolved = await _resolve_within(50, tmp_path, files, monkeypatch)
+    assert [c.contract and c.contract.contract_id for c in resolved] == ["http::GET::/a"]
 
 
 async def test_looking_through_the_values_of_a_name_takes_steps(

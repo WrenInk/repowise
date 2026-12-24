@@ -229,20 +229,6 @@ class Project:
                     seen.add(call)
                     yield caller, call
 
-    def above(self, paths: Collection[str], fns: Collection[Function]) -> set[str]:
-        """The symbols of *fns*, and those with a call that leads to one or into a file of *paths*."""
-        found = {i for fn in fns if (i := self.symbol_id(fn))}
-        waiting = [t for t in self.stored.callers if t.partition("::")[0] in paths] + [*found]
-        while waiting:
-            target = waiting.pop()
-            # A call that constructs a class is stored on the class, not on its constructor.
-            for t in (target, target.rpartition("::")[0]):
-                for source, _ in self.stored.callers.get(t, ()):
-                    if source not in found:
-                        found.add(source)
-                        waiting.append(source)
-        return found
-
     def sites_on(self, path: str, lines: tuple[int, int]) -> list[LibrarySite]:
         """The library calls stored for *lines* of the file at *path*."""
         if path not in self._sites:

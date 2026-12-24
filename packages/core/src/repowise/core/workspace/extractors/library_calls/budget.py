@@ -29,12 +29,12 @@ class Budget:
     def spend(self, steps: int = 1) -> None:
         self._left[self._path] -= steps
         if self._left[self._path] < 0:
-            raise OutOfStepsError
+            raise OutOfStepsError(self._path)
 
     def reaching(self, fn: Function, name: str, line: int) -> tuple[list[Assigned], bool]:
         """:meth:`.Function.reaching`, which looks through every value that *name* is given."""
         given = fn.assigned.get(name, ())
-        if len(given) > 3:
+        if given:
             depth = max(len(fn.block(a.line)) for a in given)
             self.spend(len(given) * (1 + depth * depth // 300) // 4)
         return fn.reaching(name, line)
