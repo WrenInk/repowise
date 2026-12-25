@@ -382,7 +382,8 @@ These appear only when repowise is running over a multi-repo workspace. See
 - `/workspace/system-map`: search for a service and see who calls it, what it
   calls, its data and queues, and what a change to it can affect, with the file
   and line behind each link.
-- `/workspace/conformance`: where repos diverge from the shared patterns.
+- `/workspace/conformance`: which dependencies break the rules you declared, and
+  which rules match no service or use a service's earlier name.
 - `/workspace/contracts`: API contracts extracted on the producer side matched
   against their consumers, so a breaking change is visible before it ships.
 - `/workspace/co-changes`: files in different repos that keep changing in the
