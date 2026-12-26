@@ -672,7 +672,9 @@ async def test_one_caller_joined_by_two_edge_types_is_listed_once(setup_mcp, ses
 
 
 @pytest.mark.asyncio
-async def test_high_fan_in_callers_signal_truncation(setup_mcp, session, tmp_path, monkeypatch):
+async def test_high_fan_in_callers_signal_truncation(
+    setup_mcp, session, tmp_path, monkeypatch
+):
     """A symbol with more callers than the display cap must report the TRUE
     total + a truncation flag, so a find-all-callers sweep is not silently
     misled into thinking the partial list is complete (S2 dogfood bug)."""
@@ -754,7 +756,9 @@ async def _add_tree(session) -> None:
     """
     from repowise.core.persistence.models import Repository
 
-    rid = (await session.execute(__import__("sqlalchemy").select(Repository))).scalars().first().id
+    rid = (
+        await session.execute(__import__("sqlalchemy").select(Repository))
+    ).scalars().first().id
 
     def _page(pid, ptype, title, path, *, parent=None, section=None, order=0):
         return Page(
@@ -866,6 +870,7 @@ async def test_get_context_meta_envelope(setup_mcp):
     assert "hint" not in meta
 
 
+
 def _card(name: str, *, symbols: int, callers: int, pad: int = 120) -> dict:
     return {
         "target": name,
@@ -973,9 +978,7 @@ def test_a_dropped_target_leads_the_response_with_its_recovery_call():
 
 def _crowd(n: int) -> dict:
     """*n* ordinary cards plus a miss with suggestions and an ambiguous symbol."""
-    targets = {
-        f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)
-    }
+    targets = {f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)}
     targets["src/missing.py"] = {
         "target": "src/missing.py",
         "error": "Target not found: 'src/missing.py'",
@@ -986,10 +989,7 @@ def _crowd(n: int) -> dict:
         "type": "symbol",
         "docs": {
             "title": "run",
-            "candidates": [
-                {"symbol_id": "src/amb.py::A::run"},
-                {"symbol_id": "src/amb.py::B::run"},
-            ],
+            "candidates": [{"symbol_id": "src/amb.py::A::run"}, {"symbol_id": "src/amb.py::B::run"}],
         },
     }
     return {"targets": targets, "_meta": {}}
@@ -1152,5 +1152,12 @@ async def test_get_context_not_found_reports_file_on_other_branch(setup_mcp, tmp
         assert "error" in typo_miss
         assert "on_branch" not in typo_miss
         assert "src/auth/service.py" in typo_miss.get("suggestions", [])
+
+        # A folder that is there but not indexed was not removed with its old file.
+        _git("rm", "-q", "app/billing.py")
+        (tmp_path / "app").mkdir(exist_ok=True)
+        _git("commit", "-qm", "drop billing")
+        folder = (await get_context(["app"]))["targets"]["app"]
+        assert "removed_by_commit" not in folder
     finally:
         mcp_mod._repo_path = prev_repo_path
