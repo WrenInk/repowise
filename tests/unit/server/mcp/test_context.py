@@ -1108,12 +1108,15 @@ async def test_days_since_last_change_prefers_as_of_ts(session):
 
 
 @pytest.mark.asyncio
-async def test_get_context_not_found_reports_file_on_other_branch(setup_mcp, tmp_path):
+async def test_get_context_not_found_reports_file_on_other_branch(
+    setup_mcp, tmp_path, monkeypatch
+):
     """A file that exists only on another local branch carries missing_path_hint fields."""
     import subprocess
 
     import repowise.server.mcp_server as mcp_mod
     from repowise.server.mcp_server import get_context
+    from repowise.server.mcp_server.tool_context import resolution
 
     def _git(*args: str) -> None:
         subprocess.run(
@@ -1159,5 +1162,11 @@ async def test_get_context_not_found_reports_file_on_other_branch(setup_mcp, tmp
         _git("commit", "-qm", "drop billing")
         folder = (await get_context(["app"]))["targets"]["app"]
         assert "removed_by_commit" not in folder
+
+        def no_git(*_args):
+            raise AssertionError("a symbol name asked git")
+
+        monkeypatch.setattr(resolution, "missing_path_hint", no_git)
+        assert "error" in (await get_context(["RefundService"]))["targets"]["RefundService"]
     finally:
         mcp_mod._repo_path = prev_repo_path

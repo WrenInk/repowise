@@ -480,7 +480,8 @@ async def _not_found(q: TargetQuery) -> dict[str, Any]:
     repo_root = str(q.repo_root) if q.repo_root else None
     if repo_root and "::" not in target:
         lookup_path = normalize_target_path(q.clean_target, repo_root)
-        if lookup_path:
+        # A bare word is a symbol that missed, not worth asking git about.
+        if lookup_path and ("/" in lookup_path or "." in lookup_path):
             hint = await asyncio.to_thread(missing_path_hint, repo_root, lookup_path)
             if hint:
                 miss.update(hint)
